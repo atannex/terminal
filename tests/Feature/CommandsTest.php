@@ -26,15 +26,16 @@ class CommandsTest extends TestCase
 
     public function test_diagnose_reports_pass_warn_and_fail(): void
     {
-        $this->artisan('terminal:diagnose')
-            ->expectsOutputToContain('PASS')
-            ->expectsOutputToContain('Operating system')
-            ->expectsOutputToContain('PTY')
-            ->expectsOutputToContain('Migrations')
-            ->expectsOutputToContain('Authorization');
+        // Read the whole output: how the console splits it into writes differs between Laravel versions.
+        $this->assertSame(0, \Artisan::call('terminal:diagnose'));
+        $output = \Artisan::output();
+        foreach (['PASS', 'Operating system', 'PTY', 'Migrations', 'Authorization'] as $expected) {
+            $this->assertStringContainsString($expected, $output);
+        }
 
         config(['terminal.targets.gone' => ['driver' => 'ssh', 'host' => 'example.invalid', 'username' => 'deploy']]);
-        $this->artisan('terminal:diagnose')->expectsOutputToContain('FAIL')->assertFailed();
+        $this->assertSame(1, \Artisan::call('terminal:diagnose'));
+        $this->assertStringContainsString('FAIL', \Artisan::output());
     }
 
     public function test_diagnose_speaks_json(): void
