@@ -35,7 +35,7 @@ class InstallCommand extends Command
                 .'  <fg=cyan>Terminal::auth(fn ($user) => $user?->isSuperAdmin());</>'.PHP_EOL
                 .'  or a <fg=cyan>viewTerminal</> Gate ability, or <fg=cyan>TERMINAL_ALLOW_USERS=you@example.com</>',
             'Switch it on in .env: <fg=cyan>TERMINAL_ENABLED=true</>',
-            'In production, also consider <fg=cyan>TERMINAL_ALLOWED_IPS</>; read docs/SECURITY.md',
+            'In production, also consider <fg=cyan>TERMINAL_ALLOWED_IPS</>; read the Security section of the README',
             'Optional, output over WebSockets: run Laravel Reverb and set <fg=cyan>TERMINAL_TRANSPORT=websocket</> (it works over plain HTTP without)',
             'Open <fg=cyan>'.url((string) config('terminal.path', 'terminal')).'</>, or put <fg=cyan><x-terminal /></> in one of your pages',
         ]);

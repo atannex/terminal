@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 - 2026-12-02
+
+- Fix: sessions and command-mode commands failed to start (exit 127) when the
+  process starting them had file descriptors numbered above 9 open, as on
+  busy web servers and CI runners: a POSIX `sh` can't close those. Processes
+  are now started through bash when there is one, which closes every inherited
+  descriptor; plain `sh` closes 3 to 9.
+- Documentation: everything is now in one README; the docs/ folder is gone.
+
 ## 1.0.0 - 2026-12-01
 
 First release.

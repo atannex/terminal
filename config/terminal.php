@@ -8,7 +8,7 @@
 | A shell in the browser is a door into the server. Everything here is shut
 | until you open it: the terminal is off until TERMINAL_ENABLED=true, and
 | nobody may use it until you say who (authorization below). Read
-| docs/SECURITY.md before switching it on in production.
+| the Security section of the README before switching it on in production.
 |
 */
 

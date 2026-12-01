@@ -52,4 +52,23 @@ class CommandRunnerTest extends TestCase
         $this->assertSame(4, $result['code']);
         $this->assertSame("out\nerr\n", $output);
     }
+
+    public function test_it_runs_when_the_parent_has_many_descriptors_open(): void
+    {
+        // Like a busy web server: descriptors numbered well past 9 (which a plain POSIX sh can't name).
+        $handles = array_map(fn () => fopen('/dev/null', 'r'), range(1, 140));
+        $output = '';
+
+        try {
+            $result = $this->execute('echo still-runs; ls /proc/$$/fd 2>/dev/null | wc -l', 10, 1048576, $output);
+        } finally {
+            array_map('fclose', $handles);
+        }
+
+        $this->assertSame(0, $result['code'], $output);
+        $this->assertStringStartsWith("still-runs\n", $output);
+        if (is_dir('/proc/self/fd')) {
+            $this->assertLessThanOrEqual(4, (int) trim(substr($output, strlen("still-runs\n"))), 'Only stdin, stdout, stderr (and ls\'s own) are open.');
+        }
+    }
 }

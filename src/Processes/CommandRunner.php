@@ -38,7 +38,7 @@ class CommandRunner
             array_unshift($argv, $setsid);
         }
         // Nothing the request has open (the web server's socket among it) is handed down.
-        $argv = CleanSlate::wrap($argv);
+        $argv = CleanSlate::wrap($argv, $this->environment->find('bash'));
 
         $process = @proc_open($argv, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $cwd, $env);
         if (! is_resource($process)) {

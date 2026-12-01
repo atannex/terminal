@@ -29,7 +29,7 @@ class WorkerLauncher
         $env = $this->environment->variables();
 
         try {
-            $process = new Process(CleanSlate::wrap([$php, $worker, '--detach', $directory]), $directory, $env, null, 15);
+            $process = new Process(CleanSlate::wrap([$php, $worker, '--detach', $directory], $this->environment->find('bash')), $directory, $env, null, 15);
             $process->run();
 
             if ($process->isSuccessful() && str_starts_with(trim($process->getOutput()), 'detached')) {
@@ -39,7 +39,7 @@ class WorkerLauncher
             // Fall through to the shell launch.
         }
 
-        $command = implode(' ', array_map('escapeshellarg', CleanSlate::wrap([$php, $worker, $directory])));
+        $command = implode(' ', array_map('escapeshellarg', CleanSlate::wrap([$php, $worker, $directory], $this->environment->find('bash'))));
         $setsid = $this->environment->find('setsid');
         $line = ($setsid ? escapeshellarg($setsid).' ' : '').$command.' >/dev/null 2>>'.escapeshellarg($directory.'/worker.log').' </dev/null &';
 
