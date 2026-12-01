@@ -1,0 +1,344 @@
+#!/usr/bin/env php
+<?php
+
+/*
+|--------------------------------------------------------------------------
+| atannex/terminal: the session worker
+|--------------------------------------------------------------------------
+|
+|   terminal-worker [--detach] SESSION_DIR
+|
+| One per live session, started by Processes\WorkerLauncher and left running
+| between requests. It runs the session's program on a PTY (meta.json says
+| how) and moves bytes between it and the session's folder:
+|
+|   meta.json  what to run, and the limits (written before the worker starts)
+|   in         keystrokes waiting for the program (appended under a lock)
+|   out, base  the program's output, and the absolute offset of out's first byte
+|   size       "rows cols"; resize (a flag) asks for it to be applied
+|   seen       touched by requests: someone is still watching
+|   beat       touched every second by the worker (its pid): it is alive
+|   stop       a flag (its content the reason): hang up
+|   exit.json  how it ended
+|
+| It ends when the program ends, when asked to, when nobody has watched for
+| idle_timeout seconds, or after lifetime seconds; and it hangs up the
+| program's whole process group as it goes. With "publish" in meta.json it
+| also pushes output to a Pusher-protocol server (Laravel Reverb) as it comes.
+|
+| --detach: fork into the background and return at once (needs pcntl);
+| prints "detached" when it did, "cannot-detach" when it can't.
+|
+| It needs no Laravel: it reads meta.json and nothing else.
+|
+*/
+
+declare(strict_types=1);
+
+error_reporting(E_ALL & ~E_DEPRECATED);
+ini_set('display_errors', '0');
+set_time_limit(0);
+
+$args = array_slice($argv, 1);
+$detach = ($args[0] ?? '') === '--detach';
+$dir = $detach ? ($args[1] ?? '') : ($args[0] ?? '');
+
+if ($dir === '' || ! is_file("{$dir}/meta.json")) {
+    fwrite(STDERR, "usage: terminal-worker [--detach] SESSION_DIR\n");
+    exit(2);
+}
+
+ini_set('log_errors', '1');
+ini_set('error_log', "{$dir}/worker.log");
+
+if ($detach) {
+    if (! function_exists('pcntl_fork') || ! function_exists('posix_setsid')) {
+        echo "cannot-detach\n";
+        exit(3);
+    }
+
+    $pid = pcntl_fork();
+    if ($pid === -1) {
+        echo "cannot-detach\n";
+        exit(3);
+    }
+    if ($pid > 0) {
+        echo "detached {$pid}\n";
+        exit(0);
+    }
+
+    // The child: its own session, and none of the launcher's pipes (so the launcher isn't kept waiting).
+    posix_setsid();
+    fclose(STDIN);
+    fclose(STDOUT);
+    fclose(STDERR);
+} elseif (function_exists('posix_setsid')) {
+    @posix_setsid();
+}
+
+$meta = json_decode((string) file_get_contents("{$dir}/meta.json"), true, flags: JSON_THROW_ON_ERROR);
+
+$stopping = false;
+if (function_exists('pcntl_async_signals')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGHUP, SIG_IGN);
+    pcntl_signal(SIGPIPE, SIG_IGN);
+    pcntl_signal(SIGTERM, function () use (&$stopping) { $stopping = true; });
+    pcntl_signal(SIGINT, function () use (&$stopping) { $stopping = true; });
+}
+
+$send = null;
+$finish = function (int $code, string $reason) use ($dir, &$send, &$written): never {
+    @file_put_contents("{$dir}/exit.json", json_encode(['code' => $code, 'reason' => $reason, 'ended_at' => time()]));
+    @unlink("{$dir}/beat");
+    if ($send) {
+        $send('ended', ['code' => $code, 'reason' => $reason, 'offset' => $written ?? 0]);
+    }
+    exit(0);
+};
+
+$process = @proc_open($meta['argv'], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes, $meta['cwd'], $meta['env']);
+if (! is_resource($process)) {
+    $error = error_get_last()['message'] ?? 'proc_open failed';
+    file_put_contents("{$dir}/out", "\r\n\x1b[31mThe shell could not be started: {$error}\x1b[0m\r\n", FILE_APPEND);
+    $finish(127, 'failed');
+}
+
+[$stdin, $stdout] = $pipes;
+stream_set_blocking($stdout, false);
+stream_set_blocking($stdin, true);
+
+$child = proc_get_status($process)['pid'];
+$buffer = max(64 * 1024, (int) $meta['buffer']);
+$idle = max(5, (int) $meta['idle_timeout']);
+$lifetime = max(10, (int) $meta['lifetime']);
+$startedAt = time();
+$publish = $meta['publish'] ?? null;
+
+$out = fopen("{$dir}/out", 'ab');
+$written = (int) @file_get_contents("{$dir}/base") + (int) filesize("{$dir}/out");
+$beatAt = 0.0;
+$exitCode = null;
+$reason = 'exited';
+$pending = '';
+$pendingFrom = $written;
+$pendingSince = 0.0;
+
+$beat = function () use ($dir, &$beatAt) {
+    $now = microtime(true);
+    if ($now - $beatAt >= 1) {
+        @file_put_contents("{$dir}/beat", (string) getmypid());
+        $beatAt = $now;
+    }
+};
+
+/** Keeps the output file under the buffer size: the newer half stays, base moves on. */
+$trim = function () use ($dir, $buffer, &$out) {
+    clearstatcache(true, "{$dir}/out");
+    $size = (int) @filesize("{$dir}/out");
+    if ($size <= $buffer) {
+        return;
+    }
+
+    $lock = fopen("{$dir}/lock", 'c');
+    flock($lock, LOCK_EX);
+
+    $keep = intdiv($buffer, 2);
+    $read = fopen("{$dir}/out", 'rb');
+    fseek($read, $size - $keep);
+    $tail = (string) stream_get_contents($read);
+    fclose($read);
+
+    $base = (int) @file_get_contents("{$dir}/base");
+    file_put_contents("{$dir}/out.tmp", $tail);
+    rename("{$dir}/out.tmp", "{$dir}/out");
+    file_put_contents("{$dir}/base", (string) ($base + $size - strlen($tail)));
+
+    flock($lock, LOCK_UN);
+    fclose($lock);
+
+    fclose($out);
+    $out = fopen("{$dir}/out", 'ab');
+};
+
+/** Takes what was typed since the last look. */
+$input = function () use ($dir): string {
+    clearstatcache(true, "{$dir}/in");
+    if (! @filesize("{$dir}/in")) {
+        return '';
+    }
+
+    $handle = fopen("{$dir}/in", 'c+');
+    flock($handle, LOCK_EX);
+    $data = (string) stream_get_contents($handle);
+    ftruncate($handle, 0);
+    flock($handle, LOCK_UN);
+    fclose($handle);
+
+    return $data;
+};
+
+/** Publishes one event to the session's private channel (the Pusher HTTP API, which Reverb speaks). */
+$send = function (string $event, array $payload) use ($publish): bool {
+    if (! $publish) {
+        return false;
+    }
+
+    $body = json_encode(['name' => $event, 'channels' => [$publish['channel']], 'data' => json_encode($payload)]);
+
+    $query = ['auth_key' => $publish['key'], 'auth_timestamp' => (string) time(), 'auth_version' => '1.0', 'body_md5' => md5($body)];
+    ksort($query);
+    $query['auth_signature'] = hash_hmac('sha256', "POST\n{$publish['path']}\n".http_build_query($query), $publish['secret']);
+    $url = $publish['url'].'?'.http_build_query($query);
+
+    if (function_exists('curl_init')) {
+        $curl = curl_init($url);
+        curl_setopt_array($curl, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CONNECTTIMEOUT_MS => 1000,
+            CURLOPT_TIMEOUT_MS => 2000,
+        ]);
+        $ok = curl_exec($curl) !== false && curl_getinfo($curl, CURLINFO_RESPONSE_CODE) < 300;
+        curl_close($curl);
+    } else {
+        $context = stream_context_create(['http' => ['method' => 'POST', 'header' => "Content-Type: application/json\r\n", 'content' => $body, 'timeout' => 2, 'ignore_errors' => true]]);
+        $ok = @file_get_contents($url, false, $context) !== false;
+    }
+
+    if (! $ok) {
+        error_log('terminal-worker: an event could not be pushed to the WebSocket server; the browser will fetch output over HTTP.');
+    }
+
+    return $ok;
+};
+
+/**
+ * Pushes output in pieces small enough for one message, each marked with its
+ * offsets so the browser can order them and fill gaps. A failed push is not
+ * retried: the browser fills the gap over HTTP.
+ */
+$push = function (string $data, int $from) use ($publish, $send) {
+    if (! $publish || $data === '') {
+        return;
+    }
+
+    foreach (str_split($data, 6000) as $piece) {
+        if (! $send($publish['event'], ['from' => $from, 'to' => $from + strlen($piece), 'data' => base64_encode($piece)])) {
+            return;
+        }
+        $from += strlen($piece);
+    }
+};
+
+$beat();
+
+while (true) {
+    $read = [$stdout];
+    $write = $except = null;
+    $ready = @stream_select($read, $write, $except, 0, 15000);
+
+    if ($ready) {
+        $chunk = fread($stdout, 65536);
+        if ($chunk !== false && $chunk !== '') {
+            fwrite($out, $chunk);
+            fflush($out);
+            if ($pending === '') {
+                $pendingFrom = $written;
+                $pendingSince = microtime(true);
+            }
+            $pending .= $chunk;
+            $written += strlen($chunk);
+            $trim();
+        } elseif (feof($stdout)) {
+            // The program closed its output: it is ending. Wait a moment for its exit code.
+            for ($i = 0; $i < 40; $i++) {
+                $status = proc_get_status($process);
+                if (! $status['running']) {
+                    $exitCode = $status['exitcode'];
+                    break;
+                }
+                usleep(25000);
+            }
+            break;
+        }
+    }
+
+    // Output goes out in small batches (every ~10 ms while it flows), not per read.
+    if ($pending !== '' && (! $ready || strlen($pending) > 32768 || microtime(true) - $pendingSince > 0.01)) {
+        $push($pending, $pendingFrom);
+        $pending = '';
+    }
+
+    if (($data = $input()) !== '') {
+        if (@fwrite($stdin, $data) === false) {
+            break;
+        }
+        fflush($stdin);
+    }
+
+    if (is_file("{$dir}/resize")) {
+        @unlink("{$dir}/resize");
+        if ($meta['backend'] === 'python') {
+            proc_terminate($process, defined('SIGUSR1') ? SIGUSR1 : 10);
+        }
+    }
+
+    $status = proc_get_status($process);
+    if (! $status['running']) {
+        $exitCode = $status['exitcode'];
+        while (($chunk = fread($stdout, 65536)) !== false && $chunk !== '') {
+            fwrite($out, $chunk);
+            if ($pending === '') {
+                $pendingFrom = $written;
+            }
+            $pending .= $chunk;
+            $written += strlen($chunk);
+        }
+        break;
+    }
+
+    clearstatcache(true, "{$dir}/stop");
+    clearstatcache(true, "{$dir}/seen");
+    if ($stopping || is_file("{$dir}/stop")) {
+        $reason = trim((string) @file_get_contents("{$dir}/stop")) ?: 'terminated';
+        break;
+    }
+    if (time() - (int) @filemtime("{$dir}/seen") > $idle) {
+        $reason = 'idle';
+        break;
+    }
+    if (time() - $startedAt > $lifetime) {
+        $reason = 'lifetime';
+        break;
+    }
+
+    $beat();
+}
+
+$push($pending, $pendingFrom);
+
+// Hang up: the bridge takes the program's whole process group down with it.
+@fclose($stdin);
+$status = proc_get_status($process);
+if ($status['running']) {
+    proc_terminate($process, 15);
+    for ($i = 0; $i < 40 && ($status = proc_get_status($process))['running']; $i++) {
+        usleep(50000);
+    }
+    if ($status['running']) {
+        proc_terminate($process, 9);
+        if (function_exists('posix_kill')) {
+            @posix_kill(-$child, 9);
+        }
+    }
+    $exitCode ??= $status['running'] ? 137 : $status['exitcode'];
+}
+
+@fclose($stdout);
+proc_close($process);
+@fclose($out);
+
+$finish((int) ($exitCode ?? 0), $reason);

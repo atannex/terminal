@@ -1,0 +1,31 @@
+laravel: '@testbench'
+
+providers:
+  - Laravel\Reverb\ApplicationManagerServiceProvider
+  - Laravel\Reverb\ReverbServiceProvider
+  - Atannex\Terminal\TerminalServiceProvider
+  - Workbench\App\Providers\WorkbenchServiceProvider
+
+env:
+  - APP_KEY="base64:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE="
+  - APP_ENV=local
+  - SESSION_DRIVER=file
+  - CACHE_STORE=file
+  - PHP_CLI_SERVER_WORKERS=4
+  - TERMINAL_ENABLED=true
+  - TERMINAL_SESSION_STORE=file
+  - TERMINAL_TRANSPORT=websocket
+  - BROADCAST_CONNECTION=reverb
+  - REVERB_APP_ID=terminal-playground
+  - REVERB_APP_KEY=playground-key
+  - REVERB_APP_SECRET=playground-secret
+  - REVERB_HOST=127.0.0.1
+  - REVERB_PORT=8791
+  - REVERB_SCHEME=http
+  - REVERB_SERVER_HOST=127.0.0.1
+  - REVERB_SERVER_PORT=8791
+
+workbench:
+  start: '/terminal'
+  discovers:
+    web: true

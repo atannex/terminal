@@ -1,0 +1,94 @@
+{
+    "name": "atannex/terminal",
+    "description": "A secure, real-time terminal for Laravel: live PTY sessions on this server, in Docker containers or over SSH, in the browser (xterm.js), over WebSockets (Laravel Reverb) or plain HTTP. Off by default; Gate-based permissions, session ownership, password re-check, origin checks, limits and an audit trail.",
+    "keywords": [
+        "laravel",
+        "terminal",
+        "shell",
+        "pty",
+        "xterm",
+        "websocket",
+        "reverb",
+        "docker",
+        "ssh",
+        "console",
+        "admin",
+        "devops"
+    ],
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Atanga Leke Collins",
+            "email": "atangageihlekecollins@gmail.com"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "illuminate/auth": "^11.0|^12.0|^13.0",
+        "illuminate/console": "^11.0|^12.0|^13.0",
+        "illuminate/database": "^11.0|^12.0|^13.0",
+        "illuminate/events": "^11.0|^12.0|^13.0",
+        "illuminate/http": "^11.0|^12.0|^13.0",
+        "illuminate/process": "^11.0|^12.0|^13.0",
+        "illuminate/routing": "^11.0|^12.0|^13.0",
+        "illuminate/support": "^11.0|^12.0|^13.0",
+        "illuminate/view": "^11.0|^12.0|^13.0",
+        "symfony/process": "^7.0|^8.0"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.18",
+        "laravel/reverb": "^1.4",
+        "orchestra/testbench": "^9.0|^10.0|^11.0",
+        "phpunit/phpunit": "^11.5"
+    },
+    "suggest": {
+        "ext-posix": "Clean process-group shutdown and faster liveness checks.",
+        "ext-pcntl": "Lets session workers detach without a shell and stop cleanly on SIGTERM.",
+        "laravel/reverb": "Push terminal output over WebSockets (TERMINAL_TRANSPORT=websocket)."
+    },
+    "autoload": {
+        "psr-4": {
+            "Atannex\\Terminal\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Atannex\\Terminal\\Tests\\": "tests/",
+            "Workbench\\App\\": "workbench/app/"
+        }
+    },
+    "bin": [
+        "bin/terminal-worker"
+    ],
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Atannex\\Terminal\\TerminalServiceProvider"
+            ],
+            "aliases": {
+                "Terminal": "Atannex\\Terminal\\Facades\\Terminal"
+            }
+        },
+        "branch-alias": {
+            "dev-main": "1.x-dev"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "build": "npm run build",
+        "serve": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php vendor/bin/testbench serve --ansi"
+        ],
+        "reverb": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php vendor/bin/testbench reverb:start --ansi"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

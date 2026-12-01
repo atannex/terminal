@@ -1,0 +1,19 @@
+{
+  "name": "@atannex/terminal",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Front-end bundle for the atannex/terminal Laravel package.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-web-links": "^0.11.0",
+    "@xterm/xterm": "^5.5.0",
+    "esbuild": "^0.25.0",
+    "pusher-js": "^8.6.0"
+  }
+}

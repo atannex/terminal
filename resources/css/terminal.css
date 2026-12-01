@@ -1,0 +1,480 @@
+/*
+ * atannex/terminal: the frame around the xterm.js screens. Everything is
+ * under .atx-*, and the colours are custom properties, so a host page can
+ * restyle it without touching the package:
+ *
+ *   .atx-terminal { --atx-bg: #000; --atx-accent: hotpink; }
+ */
+
+.atx-terminal {
+    --atx-bg: #0b0d12;
+    --atx-surface: #12151c;
+    --atx-raised: #1a1e28;
+    --atx-line: #232836;
+    --atx-fg: #e6e8ee;
+    --atx-muted: #8a91a5;
+    --atx-accent: #7aa2ff;
+    --atx-ok: #3ee6a8;
+    --atx-warn: #f7c96b;
+    --atx-bad: #ff5c7a;
+    --atx-radius: 12px;
+    --atx-height: 480px;
+    --atx-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --atx-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+
+    display: flex;
+    flex-direction: column;
+    height: var(--atx-height);
+    min-height: 240px;
+    overflow: hidden;
+    border: 1px solid var(--atx-line);
+    border-radius: var(--atx-radius);
+    background: var(--atx-bg);
+    color: var(--atx-fg);
+    font: 13px/1.4 var(--atx-font);
+    box-sizing: border-box;
+}
+
+.atx-terminal *,
+.atx-terminal *::before,
+.atx-terminal *::after {
+    box-sizing: border-box;
+}
+
+.atx-terminal--fill {
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+}
+
+/* Toolbar: tabs, new tab, mode */
+.atx-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--atx-line);
+    background: var(--atx-surface);
+}
+
+.atx-tabs {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.atx-tabs::-webkit-scrollbar {
+    display: none;
+}
+
+.atx-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 220px;
+    padding: 5px 8px 5px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--atx-muted);
+    font: 600 12px/1.2 var(--atx-mono);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.atx-tab:hover {
+    background: var(--atx-raised);
+    color: var(--atx-fg);
+}
+
+.atx-tab[aria-selected="true"] {
+    border-color: var(--atx-line);
+    background: var(--atx-bg);
+    color: var(--atx-fg);
+}
+
+.atx-tab__label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.atx-tab__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--atx-muted);
+}
+
+.atx-tab__dot[data-state="live"],
+.atx-tab__dot[data-state="ready"] {
+    background: var(--atx-ok);
+}
+
+.atx-tab__dot[data-state="connecting"],
+.atx-tab__dot[data-state="reconnecting"],
+.atx-tab__dot[data-state="running"] {
+    background: var(--atx-warn);
+}
+
+.atx-tab__dot[data-state="failed"],
+.atx-tab__dot[data-state="offline"] {
+    background: var(--atx-bad);
+}
+
+.atx-tab__close {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    font-size: 14px;
+    line-height: 1;
+    opacity: 0.6;
+}
+
+.atx-tab__close:hover {
+    background: var(--atx-line);
+    opacity: 1;
+}
+
+.atx-icon-button {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--atx-muted);
+    cursor: pointer;
+}
+
+.atx-icon-button:hover {
+    border-color: var(--atx-line);
+    background: var(--atx-raised);
+    color: var(--atx-fg);
+}
+
+.atx-icon {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+/* New-tab menu: the targets this user may open */
+.atx-bar {
+    position: relative;
+}
+
+.atx-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 8px;
+    z-index: 20;
+    display: grid;
+    min-width: 200px;
+    padding: 4px;
+    border: 1px solid var(--atx-line);
+    border-radius: 10px;
+    background: var(--atx-raised);
+    box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.7);
+}
+
+.atx-menu__item {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--atx-fg);
+    font: 600 13px/1.2 var(--atx-font);
+    text-align: left;
+    cursor: pointer;
+}
+
+.atx-menu__item:hover,
+.atx-menu__item:focus-visible {
+    background: var(--atx-bg);
+}
+
+.atx-menu__item small {
+    color: var(--atx-muted);
+    font: 500 11px/1 var(--atx-mono);
+}
+
+/* Extra keys on touch screens */
+.atx-keybar {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    border-top: 1px solid var(--atx-line);
+    background: var(--atx-surface);
+}
+
+.atx-key {
+    flex: none;
+    min-width: 40px;
+    padding: 8px 10px;
+    border: 1px solid var(--atx-line);
+    border-radius: 8px;
+    background: var(--atx-bg);
+    color: var(--atx-fg);
+    font: 600 13px/1 var(--atx-mono);
+}
+
+.atx-key[aria-pressed="true"] {
+    border-color: var(--atx-accent);
+    color: var(--atx-accent);
+}
+
+.atx-empty {
+    display: grid;
+    flex: 1;
+    place-items: center;
+    padding: 24px;
+    color: var(--atx-muted);
+}
+
+/* Full screen (the browser's, or filling the window where that isn't allowed) */
+.atx-terminal:fullscreen {
+    height: 100vh;
+    border: 0;
+    border-radius: 0;
+}
+
+.atx-terminal--maximized {
+    position: fixed;
+    inset: 0;
+    z-index: 2147483000;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+}
+
+.atx-status__target {
+    color: var(--atx-fg);
+}
+
+.atx-spacer {
+    flex: 1;
+}
+
+.atx-badge {
+    flex: none;
+    padding: 3px 8px;
+    border: 1px solid var(--atx-line);
+    border-radius: 999px;
+    color: var(--atx-muted);
+    font: 700 11px/1.2 var(--atx-font);
+}
+
+.atx-badge[data-mode="interactive"] {
+    border-color: color-mix(in srgb, var(--atx-ok) 40%, transparent);
+    color: var(--atx-ok);
+}
+
+/* One-click commands */
+.atx-shortcuts {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--atx-line);
+    background: var(--atx-surface);
+    scrollbar-width: thin;
+}
+
+.atx-shortcut {
+    flex: none;
+    padding: 4px 10px;
+    border: 1px solid var(--atx-line);
+    border-radius: 7px;
+    background: var(--atx-bg);
+    color: var(--atx-muted);
+    font: 500 11.5px/1.3 var(--atx-mono);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.atx-shortcut:hover {
+    border-color: var(--atx-accent);
+    color: var(--atx-fg);
+}
+
+/* Screens */
+.atx-panes {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}
+
+.atx-pane {
+    position: absolute;
+    inset: 0;
+    padding: 8px 4px 4px 10px;
+}
+
+.atx-pane[hidden] {
+    display: none;
+}
+
+.atx-pane .xterm {
+    height: 100%;
+}
+
+.atx-pane .xterm-viewport {
+    scrollbar-width: thin;
+    scrollbar-color: var(--atx-line) transparent;
+}
+
+/* Status line */
+.atx-status {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 26px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--atx-line);
+    background: var(--atx-surface);
+    color: var(--atx-muted);
+    font: 500 11px/1.2 var(--atx-font);
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.atx-status__state[data-state="live"],
+.atx-status__state[data-state="ready"] {
+    color: var(--atx-ok);
+}
+
+.atx-status__state[data-state="reconnecting"],
+.atx-status__state[data-state="connecting"],
+.atx-status__state[data-state="running"] {
+    color: var(--atx-warn);
+}
+
+.atx-status__state[data-state="failed"],
+.atx-status__state[data-state="offline"] {
+    color: var(--atx-bad);
+}
+
+.atx-status__hint {
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+    .atx-status__hint {
+        display: none;
+    }
+}
+
+/* The package's own pages: /terminal and the password page */
+.atx-page {
+    margin: 0;
+    height: 100vh;
+    height: 100dvh;
+    background: #0b0d12;
+    color: #e6e8ee;
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+.atx-page--center {
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    box-sizing: border-box;
+}
+
+.atx-card {
+    width: 100%;
+    max-width: 380px;
+    padding: 28px;
+    border: 1px solid #232836;
+    border-radius: 14px;
+    background: #12151c;
+    box-shadow: 0 24px 60px -20px rgb(0 0 0 / 0.7);
+}
+
+.atx-card__icon {
+    display: inline-grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: #0b0d12;
+    color: #7aa2ff;
+    font: 700 14px/1 ui-monospace, Menlo, Consolas, monospace;
+}
+
+.atx-card h1 {
+    margin: 16px 0 6px;
+    font-size: 20px;
+    line-height: 1.25;
+}
+
+.atx-card p {
+    margin: 0 0 18px;
+    color: #8a91a5;
+}
+
+.atx-card label {
+    display: block;
+    margin-bottom: 6px;
+    color: #8a91a5;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.atx-card input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid #232836;
+    border-radius: 9px;
+    background: #0b0d12;
+    color: #e6e8ee;
+    font: inherit;
+}
+
+.atx-card input:focus {
+    border-color: #7aa2ff;
+    outline: 2px solid color-mix(in srgb, #7aa2ff 30%, transparent);
+}
+
+.atx-card button {
+    width: 100%;
+    margin-top: 16px;
+    padding: 11px 14px;
+    border: 0;
+    border-radius: 9px;
+    background: #3f6fe0;
+    color: #fff;
+    font: 700 14px/1.2 inherit;
+    cursor: pointer;
+}
+
+.atx-card button:hover {
+    background: #3360cc;
+}
+
+.atx-error {
+    margin: 8px 0 0 !important;
+    color: #ff5c7a !important;
+    font-size: 13px;
+}
