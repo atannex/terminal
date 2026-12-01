@@ -1,79 +1,106 @@
-# atannex/terminal
+# Terminal
 
-A real terminal for your Laravel app, in the browser. The people you choose
-open live shell sessions on the server, inside a Docker container, or on
-another machine over SSH: `vim`, `top`, `tail -f`, prompts that ask questions,
-colours, tabs, and a Ctrl+C that really interrupts. Output arrives over
-WebSockets (Laravel Reverb) or plain HTTP, so it works on a VPS, in Docker, on
-localhost, and on shared hosting that allows processes to run.
+A browser-based terminal for Laravel applications.
 
-> **It is off, and nobody may use it, until you say so.** A terminal in a web
-> page gives whoever uses it everything the server account can do. Read
-> [Security](#security) before you switch it on in production.
+`atannex/terminal` lets authorized users open shell sessions directly from your Laravel application. Sessions can run on the Laravel server, inside a Docker container, or on another server through SSH.
 
-## Contents
+It supports interactive shells, command execution, terminal input and output, multiple tabs, session reconnection, and WebSocket streaming with Laravel Reverb.
 
-1. [Requirements](#requirements)
-2. [Installation](#installation)
-3. [Who may use it](#who-may-use-it)
-4. [Opening the terminal](#opening-the-terminal)
-5. [Targets: this server, Docker, SSH](#targets-this-server-docker-ssh)
-6. [WebSockets with Reverb](#websockets-with-reverb)
-7. [Using it from your code](#using-it-from-your-code)
-8. [Events](#events)
-9. [Artisan commands](#artisan-commands)
-10. [Configuration](#configuration)
-11. [Security](#security)
-12. [Deployment notes](#deployment-notes)
-13. [Troubleshooting](#troubleshooting)
-14. [Known limitations](#known-limitations)
-15. [Upgrading and removing](#upgrading-and-removing)
+> **Security notice:** A web terminal gives users access to the operating-system account running the session. Keep the terminal disabled until you have configured access permissions. Only grant access to people who are trusted to use a shell on the target machine.
+
+## Features
+
+- Interactive terminal sessions in the browser
+- Local, Docker, and SSH targets
+- Multiple terminal tabs
+- Session reconnection after refreshing the page
+- Terminal input, output, resizing, and Ctrl+C support
+- Full-screen and embedded Blade component
+- HTTP streaming, polling, or WebSocket transport
+- Laravel Reverb support
+- Configurable access permissions
+- Session and resource limits
+- Session and security audit logging
+- Artisan commands for installation, diagnostics, and session management
+- Custom target drivers
 
 ## Requirements
 
-- PHP 8.2+, Laravel 11, 12 or 13
-- Linux or macOS on the machine running the sessions
-- `proc_open` allowed (it is on almost every host)
-- For live sessions: `python3` (recommended) or util-linux `script`. Without
-  either, you get **command mode**: each command runs on its own and streams
-  its output, but full-screen programs and prompts don't work.
-- Optional: `ext-pcntl` and `ext-posix` in the command-line PHP; Laravel Reverb
-  for WebSockets; the `docker` CLI for Docker targets; the `ssh` client for SSH
-  targets.
+- PHP 8.2 or later
+- Laravel 11, 12, or 13
+- Linux or macOS for the machine running terminal sessions
+- `proc_open` enabled in PHP
+- `python3` (recommended) or the `script` utility for interactive sessions
 
-`php artisan terminal:diagnose` checks all of this on your server.
+Without `python3` or `script`, the package can use command mode. In command mode, commands run individually and their output is streamed, but interactive programs and prompts are not supported.
+
+Optional dependencies:
+
+- `ext-pcntl` and `ext-posix` in CLI PHP
+- Laravel Reverb for WebSocket transport
+- Docker CLI for Docker targets
+- SSH client for SSH targets
 
 ## Installation
 
+Install the package with Composer:
+
 ```bash
 composer require atannex/terminal
+```
+
+Run the installation command:
+
+```bash
 php artisan terminal:install
+```
+
+The installer publishes the configuration file, checks the environment, and explains any additional setup required.
+
+Run the migrations if you want database-backed session records and audit logs:
+
+```bash
 php artisan migrate
 ```
 
-`terminal:install` publishes `config/terminal.php`, explains the next steps and
-checks your server. The migration adds two tables: `terminal_sessions` (who
-opened which session, on what, and how it ended) and `terminal_audit_logs`.
-Without them the package still works, keeping sessions in files and the audit
-trail in your log.
+The package creates:
 
-Then, in `.env`:
+- `terminal_sessions` — session ownership, target, status, and lifecycle information
+- `terminal_audit_logs` — audit records
+
+The package can also run without these tables, using files to store session information and logs for the audit trail.
+
+## Enable the terminal
+
+The terminal is disabled by default.
+
+In your `.env` file, enable it:
 
 ```dotenv
 TERMINAL_ENABLED=true
 ```
 
-And schedule the cleanup (`routes/console.php`):
+If your configuration is cached, clear it:
 
-```php
-Schedule::command('terminal:cleanup')->hourly();
+```bash
+php artisan config:clear
 ```
 
-## Who may use it
+The terminal page is available at:
 
-Nobody, until you say who. Pick one of these (they are checked in this order).
+```text
+https://your-app.com/terminal
+```
 
-**A callback**, in a service provider's `boot()`:
+Before enabling it in production, configure who is allowed to use it. See [Access control](#access-control).
+
+## Access control
+
+Access is denied by default. Choose the method that fits your application.
+
+### Option 1: Authorize users with a callback
+
+Register the callback in a service provider's `boot()` method:
 
 ```php
 use Atannex\Terminal\Terminal;
@@ -81,10 +108,12 @@ use Atannex\Terminal\Terminal;
 Terminal::auth(fn ($user) => $user?->isSuperAdmin());
 ```
 
-The callback also receives the permission being checked and some context, so
-you can be finer-grained:
+The callback receives the user, permission being checked, and request context. You can use these to decide what each user is allowed to do.
+
+For example, allow administrators to view sessions, but allow only a designated operator to interact with them:
 
 ```php
+use Atannex\Terminal\Terminal;
 use Atannex\Terminal\Enums\Permission;
 
 Terminal::auth(function ($user, Permission $permission, array $context) {
@@ -92,62 +121,118 @@ Terminal::auth(function ($user, Permission $permission, array $context) {
         return false;
     }
 
-    // Admins may watch sessions; only the lead may type into them.
-    return $permission === Permission::View || $user->email === 'lead@example.com';
+    return $permission === Permission::View
+        || $user->email === 'lead@example.com';
 });
 ```
 
-**A list of people**, in `.env` (ids or emails): `TERMINAL_ALLOW_USERS=you@example.com,ops@example.com`
+### Option 2: Allow specific users
 
-**Gate abilities**: `viewTerminal` for everything, or one per permission:
-`terminal.view`, `terminal.open`, `terminal.write`, `terminal.resize`,
-`terminal.terminate`.
+In `.env`, specify user IDs or email addresses:
 
-```php
-Gate::define('viewTerminal', fn ($user) => in_array($user->email, ['you@example.com']));
+```dotenv
+TERMINAL_ALLOW_USERS=you@example.com,ops@example.com
 ```
 
-A `Gate::before()` hook alone (such as "super admins may do anything") does
-**not** open the terminal: switching it on is always a deliberate choice.
+Users in this list receive all terminal permissions.
 
-The permissions are: **view** (the page, your sessions, their output),
-**open** (start a session or run a command), **write** (type), **resize**,
-**terminate** (close a session).
+### Option 3: Use Laravel Gates
+
+You can define a single Gate for terminal access:
+
+```php
+Gate::define('viewTerminal', fn ($user) =>
+    $user->email === 'you@example.com'
+);
+```
+
+Or define individual abilities:
+
+- `terminal.view`
+- `terminal.open`
+- `terminal.write`
+- `terminal.resize`
+- `terminal.terminate`
+
+The package checks the configured authorization methods in order. A `Gate::before()` hook by itself does not enable access; enabling the terminal must remain an explicit decision.
+
+### Terminal permissions
+
+| Permission  | What it allows                                |
+| ----------- | --------------------------------------------- |
+| `view`      | View the terminal page and permitted sessions |
+| `open`      | Start a session or run a command              |
+| `write`     | Send input to a session                       |
+| `resize`    | Resize the terminal                           |
+| `terminate` | Close a session                               |
 
 ## Opening the terminal
 
-**The full-screen page** is at `https://your-app/terminal`. It has tabs, a
-picker for new tabs when there are several targets, clear, reconnect, full
-screen and close buttons, and a status line.
+### Full-page terminal
 
-**Inside your own pages**, use the Blade component:
+Visit:
+
+```text
+/terminal
+```
+
+The page includes controls for opening sessions, switching tabs, clearing output, reconnecting, entering full-screen mode, and closing sessions.
+
+### Embed a terminal in a Blade page
+
+Use the Blade component:
 
 ```blade
 <x-terminal />
-<x-terminal height="70vh" />
-<x-terminal :tabs="true" :shortcuts="false" target="app" class="my-terminal" />
 ```
 
-| Prop | Default | |
-|---|---|---|
-| `height` | `480px` | |
-| `tabs` | `false` | Several sessions in one terminal. |
-| `shortcuts` | `true` | Show the shortcut buttons from the config. |
-| `fill` | `false` | Fill the parent element instead of a fixed height. |
-| `target` | the default target | The target new tabs open on. |
+Set a custom height:
 
-The component brings its own script and stylesheet (no build step, no
-`vendor:publish`), once per page however many terminals it has. It renders
-nothing for someone who may not use the terminal, and works in Livewire and
-Turbo pages.
+```blade
+<x-terminal height="70vh" />
+```
 
-**Keys**: Ctrl+C interrupts (or copies, when text is selected),
-Ctrl+Shift+C / Ctrl+Shift+V copy and paste, Ctrl+D ends the shell, and Enter
-on an ended session starts a new one. On phones and tablets a row of extra
-keys appears (Esc, Tab, Ctrl, arrows, ^C, ^D).
+Enable tabs, disable shortcuts, and choose a target:
 
-**Shortcut buttons** put a command on the prompt; Enter runs it, never the
-click. Set your own in `config/terminal.php`:
+```blade
+<x-terminal
+    :tabs="true"
+    :shortcuts="false"
+    target="app"
+    class="my-terminal"
+/>
+```
+
+### Component options
+
+| Option      | Default        | Description                              |
+| ----------- | -------------- | ---------------------------------------- |
+| `height`    | `480px`        | Terminal height                          |
+| `tabs`      | `false`        | Allow multiple sessions in the component |
+| `shortcuts` | `true`         | Show configured shortcut buttons         |
+| `fill`      | `false`        | Fill the parent container                |
+| `target`    | Default target | Target used when opening new sessions    |
+| `class`     | —              | Additional CSS classes                   |
+
+The component loads its own scripts and styles. You do not need to run a frontend build or publish assets to use it. Assets are included only once per page, even if you embed multiple terminals.
+
+The component respects authorization and renders nothing for users who are not allowed to use the terminal. It can be used with Livewire and Turbo pages.
+
+### Keyboard shortcuts
+
+- **Ctrl+C** — Interrupt the running process, or copy selected text
+- **Ctrl+Shift+C** — Copy
+- **Ctrl+Shift+V** — Paste
+- **Ctrl+D** — End the shell
+- **Enter** after a session has ended — Start a new session
+
+On phones and tablets, an additional key row provides Esc, Tab, Ctrl, arrow keys, Ctrl+C, and Ctrl+D.
+
+### Shortcut buttons
+
+Shortcut buttons place a command on the prompt. The command is not executed until the user presses Enter.
+
+Customize them in `config/terminal.php`:
 
 ```php
 'frontend' => [
@@ -160,83 +245,115 @@ click. Set your own in `config/terminal.php`:
 ],
 ```
 
-**Restyling**: the frame uses CSS custom properties, and the screen's colours
-and font come from `terminal.frontend.theme`:
+### Styling
+
+The terminal uses CSS custom properties. You can customize its appearance:
 
 ```css
-.atx-terminal { --atx-bg: #000; --atx-accent: #ff7a59; --atx-radius: 0; }
+.atx-terminal {
+    --atx-bg: #000;
+    --atx-accent: #ff7a59;
+    --atx-radius: 0;
+}
 ```
 
-Sessions survive a page reload: the page reattaches to its running shells and
-replays what they printed.
+The terminal font and color theme can also be configured through `terminal.frontend.theme`.
 
-## Targets: this server, Docker, SSH
+Sessions continue running after a page refresh. When you reconnect, the terminal attaches to the existing session and restores its output.
 
-A target is where a session's shell runs. The browser only ever sends a
-target's name; hosts, containers and keys stay in your config.
+## Targets
+
+A target defines where the shell runs. The browser sends the target's configured name; server addresses, container names, and SSH credentials remain in your Laravel configuration.
+
+Set the default target in `config/terminal.php`:
 
 ```php
-// config/terminal.php
 'default_target' => 'local',
+```
 
-'targets' => [
+### Local target
 
-    // A shell on the machine running Laravel.
-    'local' => [
-        'driver' => 'local',
-        'label' => 'This server',
-        'shell' => null,            // bash, else sh
-        'cwd' => null,              // the project's root
-    ],
+A local target opens a shell on the machine running Laravel:
 
-    // A shell inside a running Docker container (docker exec).
-    'app' => [
-        'driver' => 'docker',
-        'label' => 'App container',
-        'container' => 'my-app-php',
-        'shell' => '/bin/sh',
-        'user' => 'www-data',       // optional
-        'workdir' => '/var/www/html',
-        'ability' => 'terminal.docker',
-    ],
-
-    // A shell on another machine over SSH.
-    'production' => [
-        'driver' => 'ssh',
-        'label' => 'Production',
-        'host' => 'app.example.com',
-        'port' => 22,
-        'username' => 'deploy',
-        'identity_file' => storage_path('app/terminal/id_ed25519'),
-        'known_hosts' => storage_path('app/terminal/known_hosts'),
-        'ability' => 'terminal.production',
-    ],
+```php
+'local' => [
+    'driver' => 'local',
+    'label' => 'This server',
+    'shell' => null, // Uses bash, or sh if bash is unavailable
+    'cwd' => null,   // Defaults to the project root
 ],
 ```
 
-**`ability`** is an extra Gate ability a user needs before opening a session
-on that target. Give every Docker and SSH target one:
+If Laravel runs inside Docker, the local target runs inside that container.
+
+### Docker target
+
+A Docker target runs a shell inside an existing container using `docker exec`:
 
 ```php
-Gate::define('terminal.production', fn ($user) => $user->email === 'lead@example.com');
+'app' => [
+    'driver' => 'docker',
+    'label' => 'App container',
+    'container' => 'my-app-php',
+    'shell' => '/bin/sh',
+    'user' => 'www-data', // Optional
+    'workdir' => '/var/www/html',
+    'ability' => 'terminal.docker',
+],
 ```
 
-**Docker**: the web server's user needs access to the Docker daemon, which is
-root-equivalent on most hosts; grant it deliberately. If Laravel itself runs
-in a container, the `local` target already is a shell in that container.
+The web server's user must have permission to access the Docker daemon. On many systems, Docker access is equivalent to root access. Grant it only when you understand the security implications.
 
-**SSH**: the server's host key must already be in your `known_hosts` file
-(there is no trust-on-first-use). Fill it once and check the fingerprint:
+### SSH target
+
+An SSH target connects to another machine:
+
+```php
+'production' => [
+    'driver' => 'ssh',
+    'label' => 'Production',
+    'host' => 'app.example.com',
+    'port' => 22,
+    'username' => 'deploy',
+    'identity_file' => storage_path('app/terminal/id_ed25519'),
+    'known_hosts' => storage_path('app/terminal/known_hosts'),
+    'ability' => 'terminal.production',
+],
+```
+
+Create and verify the host's known-host entry:
 
 ```bash
 ssh-keyscan -p 22 app.example.com > storage/app/terminal/known_hosts
 ```
 
-Use a dedicated key (`chmod 600`), outside `public/`. Connections use strict
-host-key checking and batch mode, with no agent or port forwarding.
+Use a dedicated SSH key with restricted permissions:
 
-**Your own driver** (Kubernetes, say): implement
-`Atannex\Terminal\Contracts\Driver` and register it in a provider:
+```bash
+chmod 600 storage/app/terminal/id_ed25519
+```
+
+Keep the key and `known_hosts` file outside your public directory. SSH connections use strict host-key checking and batch mode. Agent forwarding and port forwarding are not enabled.
+
+### Restrict access to individual targets
+
+The `ability` key adds a Laravel Gate check before a user can open that target.
+
+For example:
+
+```php
+Gate::define('terminal.production', fn ($user) =>
+    $user->email === 'lead@example.com'
+);
+```
+
+Assign a separate ability to Docker and SSH targets so users who can access the local shell do not automatically gain access to other machines.
+
+### Add your own target driver
+
+You can add support for another environment, such as Kubernetes, by implementing the `Atannex\Terminal\Contracts\Driver` contract and registering it.
+
+Example driver:
 
 ```php
 use Atannex\Terminal\Contracts\Driver;
@@ -247,17 +364,37 @@ class KubernetesDriver implements Driver
 {
     public function problem(Target $target): ?string
     {
-        return null; // or why this target can't be used right now
+        return null;
     }
 
     public function interactive(Target $target, array $session): array
     {
-        return ['kubectl', '-n', $target->get('namespace', 'default'), 'exec', '-it', $target->get('pod'), '--', '/bin/sh'];
+        return [
+            'kubectl',
+            '-n',
+            $target->get('namespace', 'default'),
+            'exec',
+            '-it',
+            $target->get('pod'),
+            '--',
+            '/bin/sh',
+        ];
     }
 
     public function command(Target $target, string $script, string $cwd): array
     {
-        return ['kubectl', '-n', $target->get('namespace', 'default'), 'exec', '-i', $target->get('pod'), '--', 'sh', '-c', $script];
+        return [
+            'kubectl',
+            '-n',
+            $target->get('namespace', 'default'),
+            'exec',
+            '-i',
+            $target->get('pod'),
+            '--',
+            'sh',
+            '-c',
+            $script,
+        ];
     }
 
     public function workingDirectory(Target $target): string
@@ -270,35 +407,56 @@ class KubernetesDriver implements Driver
         return false;
     }
 }
+```
 
+Register the driver in a service provider:
+
+```php
 Terminal::extend('kubernetes', fn ($app) => new KubernetesDriver);
 ```
 
+Then add a target to `config/terminal.php`:
+
 ```php
-'targets' => ['web' => ['driver' => 'kubernetes', 'pod' => 'web-0', 'namespace' => 'prod', 'ability' => 'terminal.k8s']],
+'web' => [
+    'driver' => 'kubernetes',
+    'pod' => 'web-0',
+    'namespace' => 'prod',
+    'ability' => 'terminal.k8s',
+],
 ```
 
-Drivers return argument lists, never shell strings; validate any config value
-that ends up as an argument.
+Drivers must return argument arrays rather than shell command strings. Validate configuration values that are passed as command arguments.
 
-## WebSockets with Reverb
+## WebSockets with Laravel Reverb
 
-Out of the box, output reaches the browser over HTTP (a response held open,
-or polling where a server buffers). With Laravel Reverb it is pushed over
-WebSockets the moment it is produced:
+The package uses HTTP streaming or polling by default. If Laravel Reverb is configured, you can use WebSockets to deliver terminal output as soon as it is available.
+
+Install broadcasting and Reverb:
 
 ```bash
-php artisan install:broadcasting    # installs Reverb, writes REVERB_* to .env
-php artisan reverb:start            # keep it running (Supervisor, systemd)
+php artisan install:broadcasting
 ```
+
+Start Reverb:
+
+```bash
+php artisan reverb:start
+```
+
+In production, keep Reverb running using a process manager such as Supervisor or systemd.
+
+Set the transport in `.env`:
 
 ```dotenv
-TERMINAL_TRANSPORT=websocket        # or auto: WebSockets when a reverb connection is configured
+TERMINAL_TRANSPORT=websocket
 ```
 
-The package reads the `reverb` connection from `config/broadcasting.php` and
-authorizes its own channels; your `routes/channels.php` isn't involved. If
-browsers reach Reverb through a proxy at another address:
+You can also use `auto`, which uses WebSockets when a Reverb connection is configured.
+
+The package reads the `reverb` connection from `config/broadcasting.php` and authorizes its own channels. You do not need to configure terminal channels in `routes/channels.php`.
+
+If the browser connects to Reverb through a proxy or a different host, configure the client address:
 
 ```dotenv
 TERMINAL_WS_CLIENT_HOST=ws.example.com
@@ -306,269 +464,492 @@ TERMINAL_WS_CLIENT_PORT=443
 TERMINAL_WS_CLIENT_SCHEME=https
 ```
 
-Typing always goes to the server as ordinary HTTP requests. If Reverb goes
-down, terminals keep working over HTTP and switch back when it returns.
-Nothing is lost or shown twice. Any Pusher-protocol server works the same way.
+Terminal input is still sent through HTTP requests. If Reverb becomes unavailable, the terminal falls back to HTTP and continues working.
 
-## Using it from your code
+Any server compatible with the Pusher protocol can be used in the same way.
+
+## Using the package from PHP
+
+You can create and manage sessions from your application code using the facade.
 
 ```php
 use Atannex\Terminal\Facades\Terminal;
 
-$session = Terminal::create(['user' => $user, 'target' => 'local']);
+$session = Terminal::create([
+    'user' => $user,
+    'target' => 'local',
+]);
 
-$session->write("php artisan about\n");   // "\x03" is Ctrl+C, "\x04" Ctrl+D
-$output = $session->read(0)['data'];      // what it printed, from the start
+$session->write("php artisan about\n");
+
+// Send Ctrl+C:
+$session->write("\x03");
+
+// Send Ctrl+D:
+$session->write("\x04");
+
+$output = $session->read(0)['data'];
+
 $session->resize(132, 40);
-$session->status();                       // SessionStatus::Running
-$session->terminate();                    // ends the shell and everything it started
 
-Terminal::session($id, $user);            // a session, only if $user owns it
-Terminal::sessions($user);                // a user's sessions
-Terminal::active();                       // every running session
-Terminal::targetsFor($user);              // the targets $user may open
-Terminal::allows($user, Permission::Open);
-Terminal::mode();                         // 'interactive' or 'command'
+$status = $session->status();
+
+$session->terminate();
 ```
 
-Calls from your code are trusted: `create()` doesn't check permissions (the
-web routes do). Use `Terminal::allows()` when you act for a user.
+### Retrieve sessions
 
-`read($offset)` returns `['offset' => where to read next, 'from' => where this
-output starts, 'data' => the bytes]`. Statuses: `Starting`, `Running`,
-`Exited`, `Terminated`, `Expired`, `Failed`, `Lost`.
+```php
+// Get a session only if it belongs to the supplied user.
+$session = Terminal::session($id, $user);
 
-Errors are `Atannex\Terminal\Exceptions\TerminalException` subclasses:
-authorization (403), session (not found, ended, limit reached), driver
-(unknown or unusable target), process (couldn't start).
+// Get sessions belonging to a user.
+$sessions = Terminal::sessions($user);
+
+// Get all active sessions.
+$sessions = Terminal::active();
+
+// Get targets the user is allowed to open.
+$targets = Terminal::targetsFor($user);
+```
+
+### Check permissions and terminal mode
+
+```php
+use Atannex\Terminal\Enums\Permission;
+
+$allowed = Terminal::allows($user, Permission::Open);
+
+$mode = Terminal::mode(); // 'interactive' or 'command'
+```
+
+Calls made directly through the package API are trusted calls. `Terminal::create()` does not perform the same permission checks as the web routes. If your application performs actions on behalf of a user, check permissions using `Terminal::allows()` first.
+
+### Reading session output
+
+`read($offset)` returns an array:
+
+```php
+[
+    'offset' => 1234, // Offset to use for the next read
+    'from' => 1200,   // Offset where this output begins
+    'data' => '...',  // Output bytes
+]
+```
+
+Session statuses include:
+
+- `Starting`
+- `Running`
+- `Exited`
+- `Terminated`
+- `Expired`
+- `Failed`
+- `Lost`
+
+Errors are represented by `Atannex\Terminal\Exceptions\TerminalException` subclasses, including authorization errors, missing or ended sessions, session-limit errors, unavailable targets, and process-start errors.
 
 ## Events
 
-| Event | When |
-|---|---|
-| `TerminalSessionStarted` | a shell started (`session`, `user`) |
-| `TerminalSessionStopped` | it exited, was closed, expired or was lost (`session`, `status`, `exitCode`) |
-| `TerminalSessionFailed` | one couldn't start (`target`, `user`, `reason`) |
-| `TerminalInputReceived` | keystrokes arrived (`session`, `data`: exactly as typed, which can include passwords) |
-| `TerminalOutputReceived` | output was read over HTTP (`session`, `data`, `offset`); not raised for WebSocket pushes |
-| `TerminalAccessDenied` | a refusal: permission, address, origin, or someone else's session (`user`, `reason`, `ip`, `sessionId`) |
+The package dispatches events during session activity.
 
-All in `Atannex\Terminal\Events`. For example, to be told about refusals:
+| Event                    | When it is dispatched                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `TerminalSessionStarted` | A shell starts (`session`, `user`)                                                          |
+| `TerminalSessionStopped` | A session exits, closes, expires, or is lost (`session`, `status`, `exitCode`)              |
+| `TerminalSessionFailed`  | A session fails to start (`target`, `user`, `reason`)                                       |
+| `TerminalInputReceived`  | Input is received (`session`, `data`)                                                       |
+| `TerminalOutputReceived` | Output is read over HTTP (`session`, `data`, `offset`); not dispatched for WebSocket pushes |
+| `TerminalAccessDenied`   | Access is refused (`user`, `reason`, `ip`, `sessionId`)                                     |
+
+Events are in `Atannex\Terminal\Events`.
+
+Example: log access denials to a security log channel:
 
 ```php
-Event::listen(TerminalAccessDenied::class, fn ($e) => Log::channel('security')->warning('Terminal refused', ['reason' => $e->reason, 'ip' => $e->ip]));
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
+use Atannex\Terminal\Events\TerminalAccessDenied;
+
+Event::listen(
+    TerminalAccessDenied::class,
+    fn ($event) => Log::channel('security')->warning(
+        'Terminal access refused',
+        [
+            'reason' => $event->reason,
+            'ip' => $event->ip,
+        ]
+    )
+);
 ```
+
+`TerminalInputReceived` contains the input exactly as typed. It may include passwords or other secrets, so handle this event carefully.
 
 ## Artisan commands
 
+### Installation and diagnostics
+
 ```bash
-php artisan terminal:install            # publish the config (--migrations, --assets), then check the server
-php artisan terminal:diagnose           # PASS / WARN / FAIL for everything it needs
-php artisan terminal:diagnose --spawn   # ...and start a real session to prove it works
-php artisan terminal:diagnose --fresh   # forget earlier findings and look again
-php artisan terminal:status             # on/off, mode, transport, targets, running sessions
-php artisan terminal:sessions           # running sessions (--all for ended ones)
-php artisan terminal:sessions --kill=ID # close one (--kill-all for every one)
-php artisan terminal:cleanup            # end expired sessions, remove leftovers, forget old records
+php artisan terminal:install
+php artisan terminal:diagnose
+php artisan terminal:diagnose --spawn
+php artisan terminal:diagnose --fresh
+```
+
+- `terminal:install` publishes configuration and optional assets, then checks the server.
+- `terminal:diagnose` reports requirements and environment checks.
+- `terminal:diagnose --spawn` also attempts to start a real session.
+- `terminal:diagnose --fresh` clears previous diagnostic findings before checking again.
+
+### Check status and manage sessions
+
+```bash
+php artisan terminal:status
+php artisan terminal:sessions
+php artisan terminal:sessions --all
+php artisan terminal:sessions --kill=ID
+php artisan terminal:sessions --kill-all
+php artisan terminal:cleanup
+```
+
+- `terminal:status` shows whether the terminal is enabled, its mode, transport, targets, and running sessions.
+- `terminal:sessions` lists running sessions.
+- `terminal:sessions --all` includes ended sessions.
+- `terminal:sessions --kill=ID` closes a specific session.
+- `terminal:sessions --kill-all` closes all sessions.
+- `terminal:cleanup` removes expired sessions, leftover files, and old records.
+
+Schedule cleanup in `routes/console.php`:
+
+```php
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::command('terminal:cleanup')->hourly();
 ```
 
 ## Configuration
 
-Every setting has an `.env` variable. The defaults are the safe ones.
+The package's settings are available in `config/terminal.php`. Environment variables can be used to adjust most options.
 
-| .env | Default | |
-|---|---|---|
-| `TERMINAL_ENABLED` | `false` | Off: every route is 404. |
-| `TERMINAL_PATH_PREFIX` | `terminal` | Where it lives. |
-| `TERMINAL_DOMAIN` | | Serve it on one domain only. |
-| `TERMINAL_ALLOW_USERS` | | Ids or emails given every permission. |
-| `TERMINAL_CONFIRM_PASSWORD` | `true` | Ask for the password before it opens. |
-| `TERMINAL_PASSWORD_TIMEOUT` | `900` | Seconds without typing before asking again. |
-| `TERMINAL_VALIDATE_ORIGIN` | `true` | Changes must come from your app's pages. |
-| `TERMINAL_ALLOWED_ORIGINS` | | More allowed origins, comma-separated. |
-| `TERMINAL_ALLOWED_IPS` | any | IPs or CIDR ranges, comma-separated. |
-| `TERMINAL_MODE` | `auto` | `interactive`, `command`, or `auto`. |
-| `TERMINAL_TARGET` | `local` | The default target. |
-| `TERMINAL_SHELL` | bash, else sh | The local shell. |
-| `TERMINAL_CWD` | project root | Where local shells start. |
-| `TERMINAL_PHP` | found | The command-line PHP (what `php` means in the terminal). |
-| `TERMINAL_PATH` | | More folders to find commands in, colon-separated. |
-| `TERMINAL_SESSION_STORE` | `auto` | `database`, `file`, or `auto`. |
-| `TERMINAL_DB_CONNECTION` | default | |
-| `TERMINAL_STORAGE` | `storage/terminal` | Running sessions' files. |
-| `TERMINAL_MAX_SESSIONS_PER_USER` | `2` | |
-| `TERMINAL_MAX_SESSIONS` | `10` | For the whole server. |
-| `TERMINAL_IDLE_TIMEOUT` | `900` | Seconds with nobody watching before a session closes. |
-| `TERMINAL_SESSION_LIFETIME` | `28800` | Seconds a session may live at all. |
-| `TERMINAL_SESSION_RETENTION` | `7` | Days ended sessions are remembered. |
-| `TERMINAL_MAX_OUTPUT` | `1048576` | Bytes of output kept per session (and the most a command may print in command mode). |
-| `TERMINAL_COMMAND_TIMEOUT` | `300` | Command mode: seconds a command may run. |
-| `TERMINAL_LIMIT_MEMORY` | | MB per process (needs python3). |
-| `TERMINAL_LIMIT_CPU` | | CPU seconds (needs python3). |
-| `TERMINAL_LIMIT_PROCESSES` | | Counts all the server user's processes: be generous. |
-| `TERMINAL_LIMIT_FILE_SIZE` | | MB per file written. |
-| `TERMINAL_TRANSPORT` | `auto` | `websocket`, `stream`, `poll`, or `auto`. |
-| `TERMINAL_STREAM_SECONDS` | `20` | How long one streamed response is held open. |
-| `TERMINAL_BROADCAST_CONNECTION` | `reverb` | Where WebSocket credentials come from. |
-| `TERMINAL_WS_APP_ID`, `_KEY`, `_SECRET`, `_HOST`, `_PORT`, `_SCHEME` | | Or set them directly. |
-| `TERMINAL_WS_CLIENT_HOST`, `_PORT`, `_SCHEME` | same | Where browsers connect, if different. |
-| `TERMINAL_AUDIT` | `true` | The audit trail. |
-| `TERMINAL_AUDIT_CHANNEL` | default | Log channel for it. |
-| `TERMINAL_AUDIT_DATABASE` | `true` | Also in `terminal_audit_logs`. |
-| `TERMINAL_AUDIT_COMMANDS` | `false` | Also record each line typed. Can capture secrets. |
-| `TERMINAL_AUDIT_RETENTION` | `90` | Days audit entries are kept. |
-| `TERMINAL_ASSETS` | `route` | `published` to serve them from `public/vendor/terminal`. |
+| Environment variable             | Default            | Description                                            |
+| -------------------------------- | ------------------ | ------------------------------------------------------ |
+| `TERMINAL_ENABLED`               | `false`            | Enable or disable the terminal                         |
+| `TERMINAL_PATH_PREFIX`           | `terminal`         | URL prefix                                             |
+| `TERMINAL_DOMAIN`                | —                  | Restrict terminal routes to a domain                   |
+| `TERMINAL_ALLOW_USERS`           | —                  | User IDs or emails allowed access                      |
+| `TERMINAL_CONFIRM_PASSWORD`      | `true`             | Require password confirmation                          |
+| `TERMINAL_PASSWORD_TIMEOUT`      | `900`              | Seconds before password confirmation is required again |
+| `TERMINAL_VALIDATE_ORIGIN`       | `true`             | Validate request origin                                |
+| `TERMINAL_ALLOWED_ORIGINS`       | —                  | Additional allowed origins                             |
+| `TERMINAL_ALLOWED_IPS`           | Any                | IP addresses or CIDR ranges allowed                    |
+| `TERMINAL_MODE`                  | `auto`             | `interactive`, `command`, or `auto`                    |
+| `TERMINAL_TARGET`                | `local`            | Default target                                         |
+| `TERMINAL_SHELL`                 | bash, or sh        | Local shell                                            |
+| `TERMINAL_CWD`                   | Project root       | Local working directory                                |
+| `TERMINAL_PHP`                   | Detected           | CLI PHP executable                                     |
+| `TERMINAL_PATH`                  | —                  | Additional command paths, separated by colons          |
+| `TERMINAL_SESSION_STORE`         | `auto`             | `database`, `file`, or `auto`                          |
+| `TERMINAL_DB_CONNECTION`         | Default            | Database connection for session records                |
+| `TERMINAL_STORAGE`               | `storage/terminal` | Session file storage                                   |
+| `TERMINAL_MAX_SESSIONS_PER_USER` | `2`                | Maximum sessions per user                              |
+| `TERMINAL_MAX_SESSIONS`          | `10`               | Maximum sessions on the server                         |
+| `TERMINAL_IDLE_TIMEOUT`          | `900`              | Idle timeout in seconds                                |
+| `TERMINAL_SESSION_LIFETIME`      | `28800`            | Maximum session lifetime in seconds                    |
+| `TERMINAL_SESSION_RETENTION`     | `7`                | Days to retain ended sessions                          |
+| `TERMINAL_MAX_OUTPUT`            | `1048576`          | Maximum output bytes stored per session                |
+| `TERMINAL_COMMAND_TIMEOUT`       | `300`              | Command-mode timeout in seconds                        |
+| `TERMINAL_LIMIT_MEMORY`          | —                  | Process memory limit in MB (requires Python)           |
+| `TERMINAL_LIMIT_CPU`             | —                  | CPU time limit in seconds (requires Python)            |
+| `TERMINAL_LIMIT_PROCESSES`       | —                  | Process count limit for the server user                |
+| `TERMINAL_LIMIT_FILE_SIZE`       | —                  | Maximum file size in MB                                |
+| `TERMINAL_TRANSPORT`             | `auto`             | `websocket`, `stream`, `poll`, or `auto`               |
+| `TERMINAL_STREAM_SECONDS`        | `20`               | Duration of a streamed response                        |
+| `TERMINAL_BROADCAST_CONNECTION`  | `reverb`           | Broadcasting connection                                |
+| `TERMINAL_WS_APP_ID`             | —                  | WebSocket application ID                               |
+| `TERMINAL_WS_KEY`                | —                  | WebSocket application key                              |
+| `TERMINAL_WS_SECRET`             | —                  | WebSocket application secret                           |
+| `TERMINAL_WS_HOST`               | —                  | WebSocket server host                                  |
+| `TERMINAL_WS_PORT`               | —                  | WebSocket server port                                  |
+| `TERMINAL_WS_SCHEME`             | —                  | WebSocket server scheme                                |
+| `TERMINAL_WS_CLIENT_HOST`        | Server host        | Host the browser connects to                           |
+| `TERMINAL_WS_CLIENT_PORT`        | Server port        | Browser WebSocket port                                 |
+| `TERMINAL_WS_CLIENT_SCHEME`      | Server scheme      | Browser WebSocket scheme                               |
+| `TERMINAL_AUDIT`                 | `true`             | Enable audit logging                                   |
+| `TERMINAL_AUDIT_CHANNEL`         | Default            | Log channel for audit records                          |
+| `TERMINAL_AUDIT_DATABASE`        | `true`             | Store audit records in the database                    |
+| `TERMINAL_AUDIT_COMMANDS`        | `false`            | Record commands typed (may include secrets)            |
+| `TERMINAL_AUDIT_RETENTION`       | `90`               | Audit retention in days                                |
+| `TERMINAL_ASSETS`                | `route`            | `route` or `published` assets                          |
 
-In `config/terminal.php` only: `middleware` (default `['web', 'auth']`; use
-your admin guard, e.g. `['web', 'auth:admin']`), `targets`, `shell.env` (extra
-variables for every shell), `security.rate_limits`, `frontend.shortcuts` and
-`frontend.theme`.
+Other settings available directly in `config/terminal.php` include:
+
+- `middleware` — defaults to `['web', 'auth']`; change it to use your application's guard, such as `['web', 'auth:admin']`
+- `targets` — define local, Docker, SSH, or custom targets
+- `shell.env` — additional environment variables for shell processes
+- `security.rate_limits` — rate-limit settings
+- `frontend.shortcuts` — terminal shortcut commands
+- `frontend.theme` — terminal appearance
 
 ## Security
 
-What the package does for you:
+A browser-based terminal should be treated like SSH access. Review these recommendations before using it in production.
 
-- **Off by default**, and denied to everyone until you say who.
-- **Password re-check** before the terminal opens, and again after 15 minutes
-  without typing.
-- **Origin check, CSRF and rate limits** on every request that changes
-  something; an optional IP allow-list.
-- **Private sessions**: each session answers only to the account that opened
-  it. Someone else's session id answers like one that doesn't exist, and the
-  attempt is recorded.
-- **Limits**: sessions per person and per server, idle time, total lifetime,
-  output kept, and (with python3) memory, CPU and processes. When a session
-  ends, everything it started is ended too.
-- **Clean processes**: shells don't inherit your app's `.env` variables or the
-  web server's open sockets. Nothing from a URL is ever executed; targets are
-  chosen by name only.
-- **Audit trail** in your log and the database: sessions started and ended,
-  commands run in command mode, and every refusal. Terminal output is never
-  stored in the database. Typed commands are recorded only if you set
-  `TERMINAL_AUDIT_COMMANDS=true` (they can contain passwords).
+### Security features included
 
-What is up to you:
+- Disabled by default
+- Access denied until authorization is configured
+- Password confirmation before opening, with a configurable timeout
+- Origin validation and CSRF protection
+- Rate limits on requests that change session state
+- Optional IP allow-list
+- Sessions are private to the user who opened them
+- Session, idle, output, and resource limits
+- Processes started by a session are terminated when the session ends
+- Shell processes do not inherit the application's `.env` variables or the web server's open sockets
+- Targets are selected by configured names; URLs are not executed as commands
+- Audit records for session activity and access denials
+- Terminal output is not stored in the database
+- Typed commands are logged only when `TERMINAL_AUDIT_COMMANDS=true`
 
-- Give access only to people who would otherwise have SSH. A shell can't be
-  limited to "some commands"; for ordinary users, build specific features
-  instead of giving them a terminal.
-- In production: HTTPS only, `TERMINAL_ALLOWED_IPS` set to your office or VPN,
-  named people rather than a broad role, and the web server running as an
-  unprivileged user (never root).
-- Give Docker and SSH targets their own `ability`, and a dedicated SSH key.
-- Send the audit log somewhere the terminal's user can't change.
-- Consider switching the terminal on only when you need it.
+### Production recommendations
 
-Report security issues to atangageihlekecollins@gmail.com rather than in a
-public issue.
+- Use HTTPS.
+- Allow only named users who already have shell access to the machine.
+- Restrict access by IP or VPN when possible.
+- Run the web server as an unprivileged user, never root.
+- Give Docker and SSH targets separate authorization abilities.
+- Use a dedicated SSH key with restricted permissions.
+- Keep SSH keys, configuration secrets, and host-key files outside the public directory.
+- Send audit logs to a destination that terminal users cannot modify.
+- Consider enabling the terminal only when needed.
+- Do not grant shell access to ordinary application users. If users need a limited operation, build a dedicated application feature instead.
+
+Report security issues privately to `atangageihlekecollins@gmail.com` rather than opening a public issue.
 
 ## Deployment notes
 
-**Local**: `php artisan serve` handles one request at a time; the package
-polls there automatically, or run `PHP_CLI_SERVER_WORKERS=4 php artisan serve`.
+### Local development
 
-**Linux server (VPS)**: install `python3`; make sure the command-line PHP has
-`pcntl` and `posix`; make `storage/terminal` writable by the web server's
-user. Restarting PHP-FPM doesn't end sessions; to end them on deploy, run
-`php artisan terminal:sessions --kill-all`.
+The PHP development server handles one request at a time. The package uses polling automatically in this environment.
 
-**Docker**: the image needs a shell and `python3` (Alpine: `apk add bash
-python3`), `pcntl` and `posix` (`docker-php-ext-install pcntl posix`), and an
-init that reaps orphans (`tini`, or `docker run --init`).
+You can also start multiple workers:
 
-**Several servers behind a load balancer**: sessions live on the server that
-started them, so send `/terminal` to one server.
+```bash
+PHP_CLI_SERVER_WORKERS=4 php artisan serve
+```
 
-**Shared hosting**: hosts differ, so check rather than assume:
-`php artisan terminal:diagnose --spawn`.
+### Linux VPS
 
-- `proc_open` disabled: the terminal can't run at all on that host.
-- No `python3`/`script`, or background processes killed: command mode,
-  automatically.
-- `php` runs the wrong PHP: set `TERMINAL_PHP` (e.g. `/usr/bin/php`, or
-  `/opt/alt/php83/usr/bin/php` on CloudLinux).
-- `composer` or `git` not found: `TERMINAL_PATH=/folder/with/them`.
-- Output arrives in bursts: the page switches to polling by itself;
-  `TERMINAL_TRANSPORT=poll` skips the attempt.
+Install `python3` and ensure CLI PHP has `pcntl` and `posix` enabled.
 
-The package never tries to get around a host's restrictions.
+Make the session directory writable by the web server:
+
+```bash
+mkdir -p storage/terminal
+```
+
+Restarting PHP-FPM does not necessarily end existing sessions. To close all sessions during deployment:
+
+```bash
+php artisan terminal:sessions --kill-all
+```
+
+### Docker
+
+Your image needs a shell, `python3`, the PHP `pcntl` and `posix` extensions, and a process init that handles child processes.
+
+For Alpine-based images:
+
+```dockerfile
+RUN apk add --no-cache bash python3
+```
+
+Install the PHP extensions as appropriate for your image:
+
+```dockerfile
+RUN docker-php-ext-install pcntl posix
+```
+
+Use an init such as `tini` or run the container with `--init` so orphaned processes are reaped.
+
+### Multiple servers
+
+Sessions run on the server that started them. If you have multiple servers behind a load balancer, route terminal requests back to the server hosting the session.
+
+### Shared hosting
+
+Shared hosting providers have different process restrictions. Run the diagnostic command instead of assuming the environment supports interactive sessions:
+
+```bash
+php artisan terminal:diagnose --spawn
+```
+
+The package does not attempt to bypass hosting restrictions.
+
+Common limitations include:
+
+- `proc_open` disabled — the terminal cannot run.
+- `python3` and `script` unavailable, or background processes are stopped — command mode may be used instead.
+- Incorrect PHP CLI executable — set `TERMINAL_PHP` to its full path.
+- Commands such as `composer` or `git` are not found — set `TERMINAL_PATH`.
+- Output arrives in bursts — use polling with `TERMINAL_TRANSPORT=poll`.
 
 ## Troubleshooting
 
-**`/terminal` is 404**: `TERMINAL_ENABLED` isn't `true`, or the config is
-cached (`php artisan config:clear`).
+### The `/terminal` page returns 404
 
-**403**: nobody has been allowed yet (`Terminal::auth()`, `viewTerminal`, or
-`TERMINAL_ALLOW_USERS`), or `TERMINAL_ALLOWED_IPS` doesn't include you. Behind
-a proxy, configure Laravel's trusted proxies. `terminal_audit_logs` records why.
+Check that the terminal is enabled:
 
-**403 "did not come from this site"**: your page is on a different origin from
-the app; add it to `TERMINAL_ALLOWED_ORIGINS`.
+```dotenv
+TERMINAL_ENABLED=true
+```
 
-**It asks for the password every time**: the session cookie isn't kept;
-check `SESSION_DOMAIN`, and `SESSION_SECURE_COOKIE` on plain HTTP.
+If your configuration is cached, clear it:
 
-**"command mode" instead of a live shell**: hover the badge, or run
-`terminal:diagnose`. Install `python3`, set `TERMINAL_PHP`, or, if the host
-stopped a session and you've fixed that, run `terminal:diagnose --fresh`.
+```bash
+php artisan config:clear
+```
 
-**"The live terminal could not start"**: the message includes the worker's own
-error; most often `TERMINAL_PHP` needs the full path of the command-line PHP.
+### Access is denied (403)
 
-**WebSocket never connects**: is `reverb:start` running and reachable from the
-browser? An HTTPS page needs `wss`. `terminal:diagnose` checks the server side.
-The terminal keeps working over HTTP meanwhile.
+Check that you configured `Terminal::auth()`, a Gate, or `TERMINAL_ALLOW_USERS`. Also check whether your IP is included in `TERMINAL_ALLOWED_IPS`.
 
-**Sessions close by themselves**: nobody was watching them for
-`TERMINAL_IDLE_TIMEOUT` seconds, or they reached `TERMINAL_SESSION_LIFETIME`.
+The audit log may contain the reason for the denial. If the application is behind a proxy, configure Laravel's trusted proxies correctly.
 
-**"You have 2 terminal sessions open"**: `TERMINAL_MAX_SESSIONS_PER_USER`.
-Close a tab, or `php artisan terminal:sessions --kill=ID`.
+### Origin validation fails
+
+If the terminal page is hosted on a different origin, add that origin to `TERMINAL_ALLOWED_ORIGINS`.
+
+### Password confirmation keeps appearing
+
+Check whether the session cookie is being retained. Review `SESSION_DOMAIN` and `SESSION_SECURE_COOKIE`, especially if you are testing over HTTP.
+
+### The terminal opens in command mode
+
+Run:
+
+```bash
+php artisan terminal:diagnose
+```
+
+Install `python3` or `script` if needed. If a host has stopped sessions, resolve the issue and rerun:
+
+```bash
+php artisan terminal:diagnose --fresh
+```
+
+### A live terminal cannot start
+
+The error may include the worker's underlying error. Check whether `TERMINAL_PHP` points to the correct command-line PHP executable.
+
+### WebSocket connection fails
+
+Check that Reverb is running and accessible from the browser. HTTPS pages require a secure WebSocket connection (`wss`). The terminal can continue using HTTP while WebSockets are unavailable.
+
+### Sessions end unexpectedly
+
+Sessions close after the idle timeout or maximum session lifetime. Review:
+
+- `TERMINAL_IDLE_TIMEOUT`
+- `TERMINAL_SESSION_LIFETIME`
+
+### The session limit has been reached
+
+Check `TERMINAL_MAX_SESSIONS_PER_USER`. Close an unused session or terminate one from the command line:
+
+```bash
+php artisan terminal:sessions --kill=ID
+```
 
 ## Known limitations
 
-- Windows servers aren't supported (WSL works as Linux).
-- The SSH driver's commands and checks are tested, but it hasn't been tested
-  end-to-end against an SSH server.
-- There is no bundled Kubernetes driver; see the example above.
-- Recording typed commands in live sessions is a best guess: a terminal can't
-  tell typing from what programs echo.
-- Resource limits need python3, and apply to local sessions.
-- With a plain POSIX `sh` and no bash, open descriptors numbered above 9 are
-  not closed before a session starts.
-- Sessions live on one machine (see the load-balancer note above).
+- Windows is not supported as the session host. WSL may work as a Linux environment.
+- The SSH driver's commands and checks are implemented, but end-to-end testing against a real SSH server has not been completed.
+- Kubernetes is not included as a built-in driver; an example custom driver is provided above.
+- Recording input in live sessions is best-effort. A terminal cannot always distinguish user typing from text echoed by a program.
+- Resource limits require Python and apply to local sessions.
+- With plain POSIX `sh` and no Bash, file descriptors above 9 are not closed before a session starts.
+- Sessions are tied to the server that starts them.
 
-## Upgrading and removing
+## Upgrading
 
-**Upgrading**:
+Update the package:
 
 ```bash
 composer update atannex/terminal
+```
+
+Run any new migrations and check the environment:
+
+```bash
 php artisan migrate
 php artisan terminal:diagnose
 ```
 
-Running sessions keep going; new ones use the new version. If you published
-the assets, publish them again: `php artisan vendor:publish --tag=terminal-assets --force`.
+Running sessions may continue using the version they started with; new sessions use the updated package.
 
-**Removing**: nothing is deleted for you.
+If you published the assets, publish them again:
 
-1. `php artisan terminal:sessions --kill-all`
-2. Remove your `Terminal::auth()` or Gate definitions and any `<x-terminal />`.
-3. `composer remove atannex/terminal`
-4. If you want the data gone too: drop the `terminal_audit_logs` and
-   `terminal_sessions` tables, and delete `storage/terminal/`,
-   `config/terminal.php` and the `TERMINAL_*` lines in `.env`.
+```bash
+php artisan vendor:publish --tag=terminal-assets --force
+```
+
+## Removing the package
+
+Removing the package does not automatically delete session records, audit logs, or files.
+
+1. Close running sessions:
+
+   ```bash
+   php artisan terminal:sessions --kill-all
+   ```
+
+2. Remove your `Terminal::auth()` or Gate definitions and any `<x-terminal />` components.
+3. Remove the package:
+
+   ```bash
+   composer remove atannex/terminal
+   ```
+
+4. If you also want to remove stored data, delete the `terminal_sessions` and `terminal_audit_logs` tables, `storage/terminal/`, `config/terminal.php`, and the `TERMINAL_*` entries from `.env`.
 
 ## Developing the package
 
+Clone the repository and install dependencies:
+
 ```bash
-composer install && npm install
-npm run build        # resources/js and resources/css into dist/
-composer test        # includes real PTY sessions, Docker, and a stand-in WebSocket server
-composer serve       # a playground at /terminal and /embedded
-composer reverb      # Reverb for the playground
-vendor/bin/pint      # code style
+composer install
+npm install
+```
+
+Build frontend assets:
+
+```bash
+npm run build
+```
+
+Run the tests:
+
+```bash
+composer test
+```
+
+Start the playground:
+
+```bash
+composer serve
+```
+
+Start Reverb for the playground:
+
+```bash
+composer reverb
+```
+
+Check code style:
+
+```bash
+vendor/bin/pint
 ```
 
 ## License
